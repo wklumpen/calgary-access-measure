@@ -40,6 +40,21 @@ Run from the repo root with the `calgary-access` environment active.
 | `scripts/02_apportion_jobs.py` | `data/processed/hex_jobs.parquet`: DA jobs (total and by commute mode) apportioned to hexes by area. Suppressed DAs get the residual by area. |
 | `scripts/03_travel_time_matrix.py` | `data/processed/ttm/<window>/part-*.parquet`: transit + walk travel times between hex centres (`from_id`, `to_id` as H3 int64; `travel_time` in minutes). Reachable pairs only. |
 | `scripts/04_service_intensity.py` | `data/processed/hex_service_intensity.parquet`: `stops_400m` and `trips_<window>`, unique trips departing stops within 400 m of each hex centre. |
+| `scripts/05_apportion_population.py` | `data/processed/hex_population.parquet`: 2021 DA population apportioned to hexes by area. |
+| `scripts/06_grocery_stores.py` | `data/processed/grocery_stores.geojson` (217 stores) and `hex_grocery.parquet` (count per hex). OSM `shop=supermarket/grocery/greengrocer` plus Costco, excluding Bulk Barn; node/building duplicates merged. |
+| `scripts/07_access.py` | `data/processed/hex_access.parquet`: access measures per hex and window (see below). |
+
+## Access measures
+
+Computed with traccess from the travel time matrices. Columns are `<measure>_<window>`.
+
+| Measure | Definition |
+|---|---|
+| `jobs_c45`, `pop_c45` | Jobs / population reachable within 45 min (hard cutoff) |
+| `jobs_exp30`, `pop_exp30` | Jobs / population weighted by `exp(-ln2 * t / 30)`, i.e. weight 0.5 at 30 min |
+| `grocery_3rd` | Travel time (min) to the 3rd closest grocery store; NaN if fewer than 3 within 90 min |
+
+Caveat: the matrices stop at 90 min, so the decay measures leave out destinations beyond that (weight ≤ 0.125). On a 200-origin AM peak sample run to 180 min, the cap removed a median 17.6% of each hex's `jobs_exp30` score, rising to 76% at the 90th percentile (low-access hexes, mostly at the city edge).
 
 ## Travel time matrix settings
 
