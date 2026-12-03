@@ -2,6 +2,8 @@
 
 Transit access to jobs across Calgary on an H3 resolution 9 hex grid, with a focus on Marda Loop.
 
+**Explorer:** https://wklumpen.github.io/calgary-access-measure/ (interactive map of every measure, with Marda Loop for comparison).
+
 ## Measures
 
 - **Access to jobs**: travel time matrices from [r5py](https://github.com/r5py/r5py), access calculated with [traccess](https://github.com/wklumpen/traccess).
@@ -43,6 +45,15 @@ Run from the repo root with the `calgary-access` environment active.
 | `scripts/05_apportion_population.py` | `data/processed/hex_population.parquet`: 2021 DA population apportioned to hexes by area. |
 | `scripts/06_grocery_stores.py` | `data/processed/grocery_stores.geojson` (217 stores) and `hex_grocery.parquet` (count per hex). OSM `shop=supermarket/grocery/greengrocer` plus Costco, excluding Bulk Barn; node/building duplicates merged. |
 | `scripts/07_access.py` | `data/processed/hex_access.parquet`: access measures per hex and window (see below). |
+| `scripts/08_export_web.py` | `docs/data/`: `hexes.csv` (all measures per hex), `routes.geojson` (one line per route: its most-used shape on Tue 2027-01-19), `grocery.geojson`. |
+
+## Explorer (`docs/`)
+
+A static MapLibre page served by GitHub Pages from `docs/`. Hex geometry is rebuilt in the browser from the H3 IDs with h3-js. Re-run `scripts/08_export_web.py` after changing any measure. To preview locally:
+
+```
+python -m http.server 8765 --directory docs
+```
 
 ## Access measures
 

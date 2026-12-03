@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Calgary Access Explorer</title>
+  <meta name="description" content="Transit access to jobs, people and grocery stores across Calgary on an H3 hex grid.">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="panel" aria-label="Controls and details">
+      <header>
+        <h1>Calgary Access Explorer</h1>
+        <p class="sub">Transit + walking access on a 0.1 km² hex grid (H3 level 9). Click any hex to compare it with Marda Loop.</p>
+      </header>
+
+      <section>
+        <h2>Measure</h2>
+        <div id="measures" class="measures" role="radiogroup" aria-label="Measure"></div>
+        <p id="measure-desc" class="desc"></p>
+      </section>
+
+      <section id="window-section">
+        <h2>Time window</h2>
+        <div id="windows" class="segmented" role="radiogroup" aria-label="Time window"></div>
+      </section>
+
+      <section>
+        <h2>Legend</h2>
+        <div id="legend" class="legend"></div>
+      </section>
+
+      <section>
+        <h2>Distribution across hexes</h2>
+        <div id="histogram" class="histogram"></div>
+        <div class="markers-key">
+          <span><i class="key key-ml"></i>Marda Loop</span>
+          <span><i class="key key-sel"></i>Selected hex</span>
+        </div>
+      </section>
+
+      <section>
+        <h2>Compare</h2>
+        <p class="desc">Percentile = share of Calgarians living in hexes with worse access.</p>
+        <div class="table-wrap">
+          <table id="compare">
+            <thead><tr><th scope="col">Measure</th><th scope="col">Marda Loop</th><th scope="col">Selected</th><th scope="col">City median</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="selected-note" class="desc">No hex selected — click the map.</p>
+      </section>
+
+      <section>
+        <h2>Layers</h2>
+        <label class="toggle"><input type="checkbox" id="tog-routes" checked> Transit routes <span class="line-key bus"></span>bus <span class="line-key lrt"></span>CTrain</label>
+        <label class="toggle"><input type="checkbox" id="tog-grocery"> Grocery stores <span class="dot-key"></span></label>
+        <label class="toggle"><input type="checkbox" id="tog-ml" checked> Marda Loop outline</label>
+        <label class="toggle"><input type="checkbox" id="tog-edge"> Hide hexes mostly outside city</label>
+      </section>
+
+      <footer>
+        <p>Jobs: Statistics Canada 2021 Census place-of-work (custom tabulation), area-apportioned from dissemination areas. Population: 2021 Census. Transit: Calgary Transit GTFS (City of Calgary Open Data); travel times from r5py, analysis dates 16–19 Jan 2027. Grocery stores and streets: © OpenStreetMap contributors. Access measures: <a href="https://github.com/wklumpen/traccess">traccess</a>.</p>
+        <p>Travel times are capped at 90 min, so decay-weighted measures omit destinations beyond that. <a href="https://github.com/wklumpen/calgary-access-measure">Source and methods</a>.</p>
+      </footer>
+    </aside>
+
+    <main class="map-wrap">
+      <div id="map" aria-label="Map of Calgary hexes"></div>
+      <div id="loading" class="loading">Loading data…</div>
+      <div id="tooltip" class="tooltip" role="status" hidden></div>
+    </main>
+  </div>
+
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://unpkg.com/h3-js@4.1.0/dist/h3-js.umd.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
