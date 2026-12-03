@@ -38,6 +38,17 @@ Run from the repo root with the `calgary-access` environment active.
 | `scripts/00_clip_osm.py` | `data/processed/calgary.osm.pbf`: Alberta OSM clipped to the city plus a 3 km buffer. |
 | `scripts/01_build_hex_grid.py` | `data/processed/hex_grid.parquet`: 8,798 H3 res 9 cells overlapping the city, with centroid `lat`/`lon` and `city_share`. |
 | `scripts/02_apportion_jobs.py` | `data/processed/hex_jobs.parquet`: DA jobs (total and by commute mode) apportioned to hexes by area. Suppressed DAs get the residual by area. |
+| `scripts/03_travel_time_matrix.py` | `data/processed/ttm/<window>/part-*.parquet`: transit + walk travel times between hex centres (`from_id`, `to_id` as H3 int64; `travel_time` in minutes). Reachable pairs only. |
+| `scripts/04_service_intensity.py` | `data/processed/hex_service_intensity.parquet`: `stops_400m` and `trips_<window>`, unique trips departing stops within 400 m of each hex centre. |
+
+## Travel time matrix settings
+
+- r5py 1.1.7, transit + walk, snapped to the walk network (R5 default radius; all 8,798 points snapped)
+- Analysis dates: Tue 2027-01-19 (weekday windows), Sat 2027-01-16, Sun 2027-01-17
+- Departures every minute across each 2-hour window; travel time is the 50th percentile
+- Maximum trip time 90 min, walking speed 4.8 km/h
+- R5 returns some direct walk-only trips over the maximum (0.15% of pairs, up to 150 min); the script drops anything over 90 min
+- Full run: about 17 min per window on 20 cores with `--max-memory 16G`; roughly 24–27 million reachable pairs per window
 
 ## Environment
 
