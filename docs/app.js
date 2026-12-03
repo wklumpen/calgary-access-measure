@@ -319,13 +319,15 @@
     }
     radioGroup($("#windows"), WINDOWS, (k) => { state.window = k; render(); });
     radioGroup($("#scales"), SCALES, (k) => { state.scale = k; render(); });
-    const vis = (id, layers) => $(id).addEventListener("change", (e) => {
+    // Controls are looked up defensively so a stale cached index.html can't break the page
+    const on = (id, fn) => $(id)?.addEventListener("change", fn);
+    const vis = (id, layers) => on(id, (e) => {
       for (const l of layers) if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", e.target.checked ? "visible" : "none");
     });
     vis("#tog-comm", ["comm-line", "comm-label"]);
     vis("#tog-routes", ["routes-bus", "routes-lrt"]);
     vis("#tog-grocery", ["grocery"]);
-    $("#tog-edge").addEventListener("change", (e) => { state.hideEdge = e.target.checked; render(); });
+    on("#tog-edge", (e) => { state.hideEdge = e.target.checked; render(); });
   }
 
   // ---- Data ----------------------------------------------------------------
@@ -378,6 +380,9 @@
       attributionControl: { compact: true },
     });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+    map.on("error", (e) => {
+      if (!map.loaded()) $("#loading").textContent = "Map failed to load: " + (e.error?.message || "unknown error");
+    });
 
     map.on("load", async () => {
       const symbols = map.getStyle().layers.filter((l) => l.type === "symbol");

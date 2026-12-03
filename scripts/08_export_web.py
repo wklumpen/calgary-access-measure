@@ -15,7 +15,9 @@ hexes.csv); hexes whose centre is outside every community get none.
 """
 
 import datetime as dt
+import hashlib
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -162,6 +164,22 @@ def export_communities(comm: gpd.GeoDataFrame) -> None:
           f"{(OUT / 'communities.geojson').stat().st_size / 1e6:.1f} MB")
 
 
+def stamp_assets() -> None:
+    """Version app.js / style.css / data links in index.html by content hash.
+
+    GitHub Pages caches each file for 10 minutes independently; without this a
+    browser can pair a new app.js with an old index.html (or old data).
+    """
+    docs = OUT.parent
+    index = docs / "index.html"
+    html = index.read_text(encoding="utf-8")
+    for name in ("app.js", "style.css"):
+        digest = hashlib.sha1((docs / name).read_bytes()).hexdigest()[:8]
+        html = re.sub(rf'{re.escape(name)}\?v=[0-9a-z]+', f"{name}?v={digest}", html)
+    index.write_text(html, encoding="utf-8")
+    print("stamped index.html asset versions")
+
+
 def _round_geom(geom: dict, nd: int = 5) -> dict:
     def rnd(x):
         if isinstance(x, (list, tuple)) and x and isinstance(x[0], (int, float)):
@@ -177,3 +195,4 @@ if __name__ == "__main__":
     export_routes()
     export_grocery()
     export_communities(communities)
+    stamp_assets()
