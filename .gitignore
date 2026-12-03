@@ -1,5 +1,5 @@
 # Data (raw downloads, licensed StatCan tables, outputs)
-data/
+/data/
 StatCan Employment Counts DA Level/
 
 # Cloned libraries (installed editable, tracked in their own repos)
