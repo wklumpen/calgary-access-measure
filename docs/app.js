@@ -26,26 +26,31 @@
       desc: "Unique transit trips departing any stop within 400 m of the hex centre during the 2-hour window." },
     { group: "Transit service", key: "stops_400m", label: "Stops within 400 m", windowed: false,
       desc: "Number of transit stops within 400 m of the hex centre." },
-    { group: "Land use", key: "jobs", label: "Jobs (2021)", windowed: false,
+    { group: "Land use", key: "jobs", label: "Jobs (2021)", windowed: false, sum: true,
       desc: "Jobs located in the hex: 2021 Census place-of-work counts, apportioned from dissemination areas by area." },
-    { group: "Land use", key: "population", label: "Population (2021)", windowed: false,
+    { group: "Land use", key: "population", label: "Population (2021)", windowed: false, sum: true,
       desc: "Residents of the hex: 2021 Census population, apportioned from dissemination areas by area." },
-    { group: "Land use", key: "grocery_stores", label: "Grocery stores", windowed: false,
+    { group: "Land use", key: "grocery_stores", label: "Grocery stores", windowed: false, sum: true,
       desc: "Grocery stores in the hex (OpenStreetMap)." },
   ];
 
-  // Sequential blue ramp (light -> dark), 7 classes; darker = more / better
-  const RAMP = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"];
-  const NONE = "#ededed";
-  const ML_COLOR = "#f47230";
-  const SEL_COLOR = "#191919";
-  // Marda Loop: 33 Ave SW & 20 St SW, plus its six neighbours
-  const ML_CENTRE = [51.0235, -114.1043];
+  const SCALES = [
+    { key: "linear", label: "Linear",
+      desc: "Colour is proportional to the value (top 1% clipped), so a large colour jump between neighbours means a large jump in the measure. Low-value areas look flat when the distribution is skewed." },
+    { key: "percentile", label: "Percentile",
+      desc: "Colour follows each hex's rank, so every part of the range gets equal colour contrast. Good for spotting differences in low-value areas; a step in colour is a step in rank, not in value." },
+  ];
 
-  const state = { measure: "jobs_c45", window: "am_peak", selected: null, hideEdge: false };
-  let hexes = [];          // [{h3, city_share, population, ...values}]
+  // Full sequential blue ramp, light -> dark (dataviz reference palette, steps 100-700)
+  const RAMP = ["#cce3fd", "#b6d5f8", "#9dc8f7", "#84b9f3", "#6aabf1", "#519ced", "#338ced",
+                "#257de0", "#2370cd", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e"];
+  const NONE = "#ededed";
+  const COMM_COLOR = "#f47230";
+  const SEL_COLOR = "#191919";
+
+  const state = { measure: "jobs_c45", window: "am_peak", scale: "linear", selected: null, hideEdge: false };
+  let hexes = [];
   let byH3 = new Map();
-  let mlCells = [];
   let map;
   let hoverId = null;
 
@@ -53,14 +58,16 @@
   const $ = (s) => document.querySelector(s);
   const measureDef = (k = state.measure) => MEASURES.find((m) => m.key === k);
   const column = (m = measureDef(), w = state.window) => (m.windowed ? `${m.key}_${w}` : m.key);
+  const isNum = (v) => typeof v === "number" && !Number.isNaN(v);
 
   function fmt(v, m = measureDef()) {
-    if (v === null || v === undefined || Number.isNaN(v)) return "—";
+    if (!isNum(v)) return "—";
     if (m.unit === "min") return `${Math.round(v)} min`;
     const a = Math.abs(v);
     if (a >= 1e6) return (v / 1e6).toFixed(2) + "M";
     if (a >= 1e4) return Math.round(v / 1e3) + "k";
     if (a >= 1e3) return (v / 1e3).toFixed(1) + "k";
+    if (a > 0 && a < 10 && !Number.isInteger(v)) return v.toFixed(1);
     return String(Math.round(v));
   }
 
@@ -71,31 +78,31 @@
     return e;
   }
 
-  function visible(h) { return !state.hideEdge || h.city_share >= 0.5; }
+  const visible = (h) => !state.hideEdge || h.city_share >= 0.5;
 
   function quantile(sorted, q) {
+    if (!sorted.length) return null;
     const i = (sorted.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i);
     return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
   }
 
   // Population-weighted percentile: share of people in hexes with worse values
   function popPercentile(col, value, lowerIsBetter) {
-    if (value === null || Number.isNaN(value)) return null;
+    if (!isNum(value)) return null;
     let worse = 0, total = 0;
     for (const h of hexes) {
       const p = h.population || 0;
       if (!p) continue;
       total += p;
       const v = h[col];
-      const isWorse = v === null ? true : lowerIsBetter ? v > value : v < value;
-      if (isWorse) worse += p;
+      if (!isNum(v) || (lowerIsBetter ? v > value : v < value)) worse += p;
     }
     return total ? (100 * worse) / total : null;
   }
 
   function popMedian(col, lowerIsBetter) {
     const vals = hexes.filter((h) => h.population > 0)
-      .map((h) => [h[col] === null ? (lowerIsBetter ? Infinity : -Infinity) : h[col], h.population])
+      .map((h) => [isNum(h[col]) ? h[col] : (lowerIsBetter ? Infinity : -Infinity), h.population])
       .sort((a, b) => a[0] - b[0]);
     const total = vals.reduce((s, x) => s + x[1], 0);
     let acc = 0;
@@ -103,73 +110,94 @@
     return null;
   }
 
-  function mlValue(col) {
-    const vals = mlCells.map((c) => byH3.get(c)).filter(Boolean).map((h) => h[col]).filter((v) => v !== null);
-    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+  // Community aggregate: sum for land use, population-weighted mean otherwise
+  function communityValue(name, m) {
+    if (!name) return null;
+    const col = column(m);
+    const rows = hexes.filter((h) => h.community === name && isNum(h[col]));
+    if (!rows.length) return null;
+    if (m.sum) return rows.reduce((s, h) => s + h[col], 0);
+    const w = rows.reduce((s, h) => s + (h.population || 0), 0);
+    if (w > 0) return rows.reduce((s, h) => s + h[col] * (h.population || 0), 0) / w;
+    return rows.reduce((s, h) => s + h[col], 0) / rows.length;
   }
 
-  // ---- Classification ------------------------------------------------------
-  function classify() {
+  // ---- Colour scale --------------------------------------------------------
+  function buildScale() {
     const m = measureDef(), col = column();
-    const vals = hexes.filter(visible).map((h) => h[col]).filter((v) => v !== null);
-    const zeroClass = !m.lowerIsBetter && vals.some((v) => v <= 0);
-    const pos = (zeroClass ? vals.filter((v) => v > 0) : vals).sort((a, b) => a - b);
-    let breaks = [];
-    for (let k = 1; k < RAMP.length; k++) breaks.push(quantile(pos, k / RAMP.length));
-    breaks = breaks.map((b) => (b >= 100 ? Math.round(b) : Math.round(b * 10) / 10));
-    breaks = [...new Set(breaks)].filter((b) => b > (pos[0] ?? 0));
+    const vals = hexes.filter(visible).map((h) => h[col]).filter(isNum);
+    const zeroIsNone = !m.lowerIsBetter && vals.some((v) => v <= 0);
+    const pos = (zeroIsNone ? vals.filter((v) => v > 0) : vals).sort((a, b) => a - b);
     const colors = m.lowerIsBetter ? [...RAMP].reverse() : RAMP;
-    const used = colors.length - 1 - breaks.length;
-    const cls = m.lowerIsBetter ? colors.slice(0, breaks.length + 1) : colors.slice(used);
-    return { col, breaks, colors: cls, zeroClass, min: pos[0], max: pos[pos.length - 1] };
+    const n = colors.length - 1;
+    let stops;
+    if (state.scale === "percentile") {
+      stops = colors.map((c, k) => [quantile(pos, k / n), c]);
+    } else {
+      const lo = pos[0], hi = quantile(pos, 0.99);
+      stops = colors.map((c, k) => [lo + ((hi - lo) * k) / n, c]);
+    }
+    // interpolate needs strictly ascending inputs
+    const clean = [];
+    for (const [v, c] of stops) if (!clean.length || v > clean[clean.length - 1][0]) clean.push([v, c]);
+    return { col, stops: clean, zeroIsNone, min: pos[0], max: pos[pos.length - 1], pos };
   }
 
-  function fillExpression(c) {
-    const step = ["step", ["get", c.col], c.colors[0]];
-    c.breaks.forEach((b, i) => step.push(b, c.colors[i + 1]));
-    const isNum = ["==", ["typeof", ["get", c.col]], "number"];
-    if (c.zeroClass) return ["case", ["!", isNum], NONE, ["<=", ["get", c.col], 0], NONE, step];
-    return ["case", ["!", isNum], NONE, step];
+  function fillExpression(s) {
+    const value = ["get", s.col];
+    const ramp = s.stops.length > 1
+      ? ["interpolate-lab", ["linear"], value, ...s.stops.flat()]
+      : s.stops[0]?.[1] ?? NONE;
+    const num = ["==", ["typeof", value], "number"];
+    return s.zeroIsNone ? ["case", ["!", num], NONE, ["<=", value, 0], NONE, ramp] : ["case", ["!", num], NONE, ramp];
   }
 
-  // ---- Rendering: map ------------------------------------------------------
+  // ---- Rendering -----------------------------------------------------------
   function render() {
-    const c = classify();
+    const s = buildScale();
     if (map && map.getLayer("hex-fill")) {
-      map.setPaintProperty("hex-fill", "fill-color", fillExpression(c));
+      map.setPaintProperty("hex-fill", "fill-color", fillExpression(s));
       map.setFilter("hex-fill", state.hideEdge ? [">=", ["get", "city_share"], 0.5] : null);
     }
-    renderLegend(c);
-    renderHistogram(c);
+    renderLegend(s);
+    renderHistogram(s);
     renderCompare();
     renderControls();
   }
 
-  function renderLegend(c) {
+  function renderLegend(s) {
     const m = measureDef(), box = $("#legend");
     box.replaceChildren();
-    const edges = [c.min, ...c.breaks, c.max];
-    const rows = c.colors.map((col, i) => ({ col, text: `${fmt(edges[i], m)} – ${fmt(edges[i + 1], m)}` }));
-    // Darkest (best) class first: colors ascend light->dark unless lower is better
-    if (!m.lowerIsBetter) rows.reverse();
-    for (const r of rows) {
-      const row = el("div", { class: "row" });
-      const sw = el("span", { class: "sw" }); sw.style.background = r.col;
-      row.append(sw, el("span", {}, r.text));
-      box.append(row);
+    // Bar: stops evenly spaced (percentile) or by value (linear)
+    const lo = s.stops[0][0], hi = s.stops[s.stops.length - 1][0];
+    const pctPos = (i, v) => (state.scale === "percentile" ? (100 * i) / (s.stops.length - 1) : (100 * (v - lo)) / (hi - lo || 1));
+    const grad = s.stops.map(([v, c], i) => `${c} ${pctPos(i, v).toFixed(1)}%`).join(", ");
+    const bar = el("div", { class: "bar", role: "img", "aria-label": `${m.label} colour scale` });
+    bar.style.background = s.stops.length > 1 ? `linear-gradient(to right, ${grad})` : s.stops[0][1];
+    const ticks = el("div", { class: "ticks" });
+    const qs = state.scale === "percentile" ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.25, 0.5, 0.75, 1];
+    for (const q of qs) {
+      const v = state.scale === "percentile" ? quantile(s.pos, q) : lo + (hi - lo) * q;
+      const t = el("span", {}, fmt(v, m) + (state.scale === "linear" && q === 1 && s.max > hi ? "+" : ""));
+      t.style.left = `${q * 100}%`;
+      ticks.append(t);
     }
-    const none = el("div", { class: "row" });
-    const sw = el("span", { class: "sw" }); sw.style.background = NONE;
-    none.append(sw, el("span", {}, m.lowerIsBetter ? "Fewer than 3 within 90 min" : "None"));
-    if (m.lowerIsBetter || c.zeroClass) box.append(none);
-    box.append(el("div", { class: "note" },
-      `Classes are quantiles of ${state.hideEdge ? "in-city" : "all"} hexes${c.zeroClass ? " with a non-zero value" : ""}. ` +
-      (m.lowerIsBetter ? "Darker = shorter trip." : "Darker = higher.")));
+    const axis = el("div", { class: "axis-note" });
+    axis.append(el("span", {}, state.scale === "percentile" ? "0th pct" : ""),
+      el("span", {}, m.lowerIsBetter ? "darker = shorter trip" : "darker = higher"),
+      el("span", {}, state.scale === "percentile" ? "100th" : ""));
+    box.append(bar, ticks, axis);
+    if (m.lowerIsBetter || s.zeroIsNone) {
+      const none = el("div", { class: "none" });
+      none.append(el("i"), el("span", {}, m.lowerIsBetter ? "Fewer than 3 within 90 min" : "Zero"));
+      box.append(none);
+    }
+    $("#scale-desc").textContent = SCALES.find((x) => x.key === state.scale).desc;
   }
 
-  function renderHistogram(c) {
-    const m = measureDef(), col = c.col, box = $("#histogram");
-    const vals = hexes.filter(visible).map((h) => h[col]).filter((v) => v !== null).sort((a, b) => a - b);
+  function renderHistogram(s) {
+    const m = measureDef(), col = s.col, box = $("#histogram");
+    const vals = hexes.filter(visible).map((h) => h[col]).filter(isNum).sort((a, b) => a - b);
     const W = 340, H = 124, pad = { l: 4, r: 4, t: 32, b: 18 };
     const lo = vals[0], hi = quantile(vals, 0.995);
     const nb = 32, bw = (hi - lo) / nb || 1;
@@ -207,7 +235,7 @@
     label(fmt(hi, m) + (vals[vals.length - 1] > hi ? "+" : ""), W - pad.r, "end");
 
     const marker = (v, color, dash, txt, row) => {
-      if (v === null || v === undefined || Number.isNaN(v)) return;
+      if (!isNum(v)) return;
       const xx = x(v);
       const ln = document.createElementNS(ns, "line");
       ln.setAttribute("x1", xx); ln.setAttribute("x2", xx);
@@ -222,10 +250,13 @@
       t.style.fill = "#191919"; t.style.fontWeight = "600";
       t.textContent = txt; svg.append(t);
     };
-    marker(mlValue(col), ML_COLOR, false, `Marda Loop ${fmt(mlValue(col), m)}`, 0);
-    if (state.selected) {
-      const sv = byH3.get(state.selected)?.[col];
-      marker(sv, SEL_COLOR, true, `Selected ${fmt(sv, m)}`, 1);
+    const sel = state.selected ? byH3.get(state.selected) : null;
+    if (sel) {
+      if (!m.sum && sel.community) {
+        const cv = communityValue(sel.community, m);
+        marker(cv, COMM_COLOR, false, `${sel.community} ${fmt(cv, m)}`, 0);
+      }
+      marker(sel[col], SEL_COLOR, true, `Selected ${fmt(sel[col], m)}`, 1);
     }
     box.replaceChildren(svg);
   }
@@ -234,24 +265,27 @@
     const tbody = $("#compare tbody");
     tbody.replaceChildren();
     const sel = state.selected ? byH3.get(state.selected) : null;
+    const comm = sel?.community || "";
+    $("#comm-head").textContent = comm || "Community";
     for (const m of MEASURES) {
       const col = column(m);
       const tr = el("tr", m.key === state.measure ? { class: "current" } : {});
       tr.append(el("th", { scope: "row" }, m.label));
-      const cell = (v) => {
+      const cell = (v, pct = true) => {
         const td = el("td", {}, fmt(v, m));
-        if (m.group === "Access" || m.group === "Transit service") {
+        if (pct && !m.sum && isNum(v)) {
           const p = popPercentile(col, v, m.lowerIsBetter);
-          if (p !== null && v !== null) td.append(el("span", { class: "pct" }, `p${Math.round(p)}`));
+          if (p !== null) td.append(el("span", { class: "pct" }, `p${Math.round(p)}`));
         }
         return td;
       };
-      tr.append(cell(mlValue(col)), cell(sel ? sel[col] : null), cell(popMedian(col, m.lowerIsBetter)));
+      tr.append(cell(sel ? sel[col] : null), cell(communityValue(comm, m)),
+        cell(m.sum ? null : popMedian(col, m.lowerIsBetter)));
       tbody.append(tr);
     }
     const win = WINDOWS.find((w) => w.key === state.window);
-    $("#selected-note").textContent = (sel ? `Selected hex ${sel.h3}. ` : "No hex selected — click the map. ") +
-      `Time-dependent rows show ${win.label} (${win.hint}). Marda Loop = mean of 7 hexes around 33 Ave & 20 St SW; city median is population-weighted.`;
+    $("#selected-note").textContent = (sel ? `Hex ${sel.h3}${comm ? " in " + comm : ""}. ` : "No hex selected — click the map. ") +
+      `Time-dependent rows show ${win.label} (${win.hint}).`;
   }
 
   function renderControls() {
@@ -261,8 +295,17 @@
       b.setAttribute("aria-checked", b.dataset.key === state.window);
       b.disabled = !m.windowed;
     }
+    for (const b of document.querySelectorAll("#scales button")) b.setAttribute("aria-checked", b.dataset.key === state.scale);
     $("#window-section").classList.toggle("disabled", !m.windowed);
     $("#measure-desc").textContent = m.desc;
+  }
+
+  function radioGroup(container, items, onPick) {
+    for (const it of items) {
+      const b = el("button", { type: "button", role: "radio", "data-key": it.key, title: it.hint || "" }, it.label);
+      b.addEventListener("click", () => onPick(it.key));
+      container.append(b);
+    }
   }
 
   function buildControls() {
@@ -274,60 +317,55 @@
       b.addEventListener("click", () => { state.measure = m.key; render(); });
       box.append(b);
     }
-    const wbox = $("#windows");
-    for (const w of WINDOWS) {
-      const b = el("button", { type: "button", role: "radio", "data-key": w.key, title: w.hint }, w.label);
-      b.addEventListener("click", () => { state.window = w.key; render(); });
-      wbox.append(b);
-    }
+    radioGroup($("#windows"), WINDOWS, (k) => { state.window = k; render(); });
+    radioGroup($("#scales"), SCALES, (k) => { state.scale = k; render(); });
     const vis = (id, layers) => $(id).addEventListener("change", (e) => {
       for (const l of layers) if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", e.target.checked ? "visible" : "none");
     });
+    vis("#tog-comm", ["comm-line", "comm-label"]);
     vis("#tog-routes", ["routes-bus", "routes-lrt"]);
     vis("#tog-grocery", ["grocery"]);
-    vis("#tog-ml", ["ml-outline"]);
     $("#tog-edge").addEventListener("change", (e) => { state.hideEdge = e.target.checked; render(); });
   }
 
   // ---- Data ----------------------------------------------------------------
+  const TEXT_COLUMNS = new Set(["h3_id", "community"]);
+
   async function loadHexes() {
     const text = await (await fetch("data/hexes.csv")).text();
     const lines = text.trim().split(/\r?\n/);
     const head = lines[0].split(",");
     hexes = lines.slice(1).map((line) => {
       const cells = line.split(",");
-      const h = { h3: cells[0] };
-      for (let i = 1; i < head.length; i++) h[head[i]] = cells[i] === "" ? null : Number(cells[i]);
+      const h = {};
+      head.forEach((col, i) => {
+        if (col === "h3_id") h.h3 = cells[i];
+        else if (TEXT_COLUMNS.has(col)) h[col] = cells[i];
+        else h[col] = cells[i] === "" ? null : Number(cells[i]);
+      });
       return h;
     });
     byH3 = new Map(hexes.map((h) => [h.h3, h]));
-    mlCells = h3.gridDisk(h3.latLngToCell(ML_CENTRE[0], ML_CENTRE[1], 9), 1);
   }
 
   function hexGeoJSON() {
     return {
       type: "FeatureCollection",
-      features: hexes.map((h, i) => {
-        const ring = h3.cellToBoundary(h.h3, true);
-        const props = { ...h };
-        return { type: "Feature", id: i, properties: props, geometry: { type: "Polygon", coordinates: [ring] } };
-      }),
+      features: hexes.map((h, i) => ({
+        type: "Feature", id: i, properties: { ...h },
+        geometry: { type: "Polygon", coordinates: [h3.cellToBoundary(h.h3, true)] },
+      })),
     };
   }
 
   // ---- Map -----------------------------------------------------------------
-  function firstSymbolLayer() {
-    return map.getStyle().layers.find((l) => l.type === "symbol")?.id;
-  }
-
   function showTooltip(e, nodes) {
     const tip = $("#tooltip");
     tip.replaceChildren(...nodes);
     tip.hidden = false;
     const { x, y } = e.point, wrap = map.getContainer();
-    const left = Math.min(x + 14, wrap.clientWidth - tip.offsetWidth - 8);
-    const top = Math.min(y + 14, wrap.clientHeight - tip.offsetHeight - 8);
-    tip.style.left = `${left}px`; tip.style.top = `${top}px`;
+    tip.style.left = `${Math.min(x + 14, wrap.clientWidth - tip.offsetWidth - 8)}px`;
+    tip.style.top = `${Math.min(y + 14, wrap.clientHeight - tip.offsetHeight - 8)}px`;
   }
   const hideTooltip = () => { $("#tooltip").hidden = true; };
 
@@ -342,23 +380,32 @@
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
 
     map.on("load", async () => {
-      const before = firstSymbolLayer();
+      const symbols = map.getStyle().layers.filter((l) => l.type === "symbol");
+      const before = symbols[0]?.id;
+      const font = symbols.map((l) => l.layout?.["text-font"]).find((f) => Array.isArray(f)) || ["Open Sans Regular"];
+
       map.addSource("hexes", { type: "geojson", data: hexGeoJSON() });
       map.addLayer({ id: "hex-fill", type: "fill", source: "hexes",
-        paint: { "fill-color": NONE, "fill-opacity": 0.82, "fill-antialias": false } }, before);
-      map.addLayer({ id: "hex-line", type: "line", source: "hexes",
-        paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 11, 0, 13, 0.6], "line-opacity": 0.7 } }, before);
+        paint: { "fill-color": NONE, "fill-opacity": 0.85, "fill-antialias": false } }, before);
       map.addLayer({ id: "hex-hover", type: "line", source: "hexes",
         paint: { "line-color": SEL_COLOR, "line-width": ["case", ["boolean", ["feature-state", "hover"], false], 1.5, 0] } });
 
-      const [routes, grocery] = await Promise.all([
-        fetch("data/routes.geojson").then((r) => r.json()),
-        fetch("data/grocery.geojson").then((r) => r.json()),
-      ]);
+      const [routes, grocery, communities] = await Promise.all(
+        ["routes", "grocery", "communities"].map((f) => fetch(`data/${f}.geojson`).then((r) => r.json())));
+
+      map.addSource("communities", { type: "geojson", data: communities });
+      map.addLayer({ id: "comm-line", type: "line", source: "communities",
+        filter: ["==", ["get", "kind"], "area"],
+        paint: { "line-color": "#191919", "line-opacity": 0.55,
+          "line-width": ["interpolate", ["linear"], ["zoom"], 10, 0.4, 14, 1.4] } });
+      map.addLayer({ id: "comm-selected", type: "line", source: "communities",
+        filter: ["==", ["get", "name"], ""],
+        paint: { "line-color": COMM_COLOR, "line-width": 3 } });
+
       map.addSource("routes", { type: "geojson", data: routes });
       map.addLayer({ id: "routes-bus", type: "line", source: "routes", filter: ["==", ["get", "mode"], "bus"],
         layout: { "line-join": "round", "line-cap": "round" },
-        paint: { "line-color": "#3a3a3a", "line-opacity": 0.45,
+        paint: { "line-color": "#3a3a3a", "line-opacity": 0.4,
           "line-width": ["interpolate", ["linear"], ["zoom"], 10, 0.6, 14, 2] } });
       map.addLayer({ id: "routes-lrt", type: "line", source: "routes", filter: ["==", ["get", "mode"], "lrt"],
         layout: { "line-join": "round", "line-cap": "round" },
@@ -369,15 +416,15 @@
         paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 3, 14, 6], "circle-color": "#ffffff",
           "circle-stroke-color": "#191919", "circle-stroke-width": 1.5 } });
 
-      map.addSource("ml", { type: "geojson", data: {
-        type: "Feature", properties: {},
-        geometry: { type: "MultiPolygon", coordinates: h3.cellsToMultiPolygon(mlCells, true) } } });
-      map.addLayer({ id: "ml-outline", type: "line", source: "ml",
-        paint: { "line-color": ML_COLOR, "line-width": 3 } });
-
       map.addSource("selected", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
       map.addLayer({ id: "selected", type: "line", source: "selected",
         paint: { "line-color": SEL_COLOR, "line-width": 2.5, "line-dasharray": [2, 1] } });
+
+      map.addLayer({ id: "comm-label", type: "symbol", source: "communities", minzoom: 11.5,
+        filter: ["all", ["==", ["get", "kind"], "label"], ["==", ["get", "class"], "Residential"]],
+        layout: { "text-field": ["get", "name"], "text-font": font, "text-size": 11.5,
+          "text-max-width": 8, "text-padding": 4 },
+        paint: { "text-color": "#191919", "text-halo-color": "rgba(255,255,255,0.9)", "text-halo-width": 1.5 } });
 
       wireInteractions();
       render();
@@ -385,10 +432,22 @@
     });
   }
 
+  function selectHex(h) {
+    state.selected = state.selected === h ? null : h;
+    const sel = state.selected ? byH3.get(state.selected) : null;
+    map.getSource("selected").setData(sel ? {
+      type: "Feature", properties: {},
+      geometry: { type: "Polygon", coordinates: [h3.cellToBoundary(sel.h3, true)] } }
+      : { type: "FeatureCollection", features: [] });
+    map.setFilter("comm-selected", ["all", ["==", ["get", "kind"], "area"], ["==", ["get", "name"], sel?.community || ""]]);
+    render();
+  }
+
   function wireInteractions() {
     map.on("mousemove", (e) => {
-      const feats = map.queryRenderedFeatures(e.point, { layers: ["grocery", "routes-lrt", "routes-bus", "hex-fill"]
-        .filter((l) => map.getLayoutProperty(l, "visibility") !== "none") });
+      const layers = ["grocery", "routes-lrt", "routes-bus", "hex-fill"]
+        .filter((l) => map.getLayoutProperty(l, "visibility") !== "none");
+      const feats = map.queryRenderedFeatures(e.point, { layers });
       if (hoverId !== null) map.setFeatureState({ source: "hexes", id: hoverId }, { hover: false });
       hoverId = null;
       if (!feats.length) { hideTooltip(); map.getCanvas().style.cursor = ""; return; }
@@ -404,21 +463,15 @@
         map.setFeatureState({ source: "hexes", id: hoverId }, { hover: true });
         const m = measureDef(), v = f.properties[column()];
         const win = WINDOWS.find((w) => w.key === state.window);
-        showTooltip(e, [el("div", { class: "v" }, fmt(v === undefined ? null : v, m)),
-          el("div", { class: "l" }, m.label + (m.windowed ? ` · ${win.label}` : ""))]);
+        const nodes = [el("div", { class: "v" }, fmt(isNum(v) ? v : null, m)),
+          el("div", { class: "l" }, m.label + (m.windowed ? ` · ${win.label}` : ""))];
+        if (f.properties.community) nodes.push(el("div", { class: "l" }, f.properties.community));
+        showTooltip(e, nodes);
       }
       map.getCanvas().style.cursor = "pointer";
     });
     map.getCanvas().addEventListener("mouseleave", hideTooltip);
-    map.on("click", "hex-fill", (e) => {
-      const h = e.features[0].properties.h3;
-      state.selected = state.selected === h ? null : h;
-      map.getSource("selected").setData(state.selected ? {
-        type: "Feature", properties: {},
-        geometry: { type: "Polygon", coordinates: [h3.cellToBoundary(state.selected, true)] } }
-        : { type: "FeatureCollection", features: [] });
-      render();
-    });
+    map.on("click", "hex-fill", (e) => selectHex(e.features[0].properties.h3));
   }
 
   // ---- Boot ----------------------------------------------------------------

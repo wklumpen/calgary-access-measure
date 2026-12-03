@@ -7,6 +7,11 @@ Outputs (docs/data/):
     routes.geojson   one line per route: the shape used by the most trips on
                      the weekday analysis date (Tue 2027-01-19), simplified.
     grocery.geojson  grocery store points.
+    communities.geojson  City of Calgary community boundaries (simplified) plus
+                     one label point per community.
+
+Each hex is assigned the community containing its centre (`community` in
+hexes.csv); hexes whose centre is outside every community get none.
 """
 
 import datetime as dt
@@ -31,8 +36,20 @@ SIMPLIFY_M = 5
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
-def export_hexes() -> None:
-    grid = pd.read_parquet(PROCESSED / "hex_grid.parquet", columns=["h3_id", "city_share"])
+def load_communities() -> gpd.GeoDataFrame:
+    comm = gpd.read_file(RAW / "calgary_communities_2025.geojson").to_crs(4326)
+    comm["name"] = comm["name"].str.title()
+    return comm
+
+
+def export_hexes(comm: gpd.GeoDataFrame) -> None:
+    grid = pd.read_parquet(PROCESSED / "hex_grid.parquet", columns=["h3_id", "city_share", "lat", "lon"])
+    centres = gpd.GeoDataFrame(grid[["h3_id"]], geometry=gpd.points_from_xy(grid.lon, grid.lat), crs=4326)
+    hex_comm = gpd.sjoin(centres, comm[["name", "geometry"]], predicate="within", how="left")
+    hex_comm = hex_comm.drop_duplicates("h3_id").set_index("h3_id")["name"]
+    grid = grid.drop(columns=["lat", "lon"])
+    grid.insert(1, "community", grid["h3_id"].map(hex_comm).fillna("").str.replace(",", " "))
+    print(f"hexes in a community: {(grid.community != '').sum():,} of {len(grid):,}")
     jobs = pd.read_parquet(PROCESSED / "hex_jobs.parquet", columns=["h3_id", "jobs"])
     pop = pd.read_parquet(PROCESSED / "hex_population.parquet")
     groc = pd.read_parquet(PROCESSED / "hex_grocery.parquet")
@@ -46,7 +63,7 @@ def export_hexes() -> None:
 
     df["city_share"] = df["city_share"].round(2)
     for c in df.columns:
-        if c in ("h3_id", "city_share"):
+        if c in ("h3_id", "community", "city_share"):
             continue
         if c.startswith("grocery_3rd"):
             df[c] = df[c].round(0).astype("Int64")  # NaN = fewer than 3 reachable
@@ -123,8 +140,40 @@ def export_grocery() -> None:
     print(f"grocery.geojson: {len(features)} stores")
 
 
+def export_communities(comm: gpd.GeoDataFrame) -> None:
+    c = comm.to_crs(AREA_CRS)
+    polys = c.copy()
+    polys["geometry"] = polys.simplify(10)
+    labels = c.copy()
+    labels["geometry"] = labels.representative_point()
+    features = []
+    for gdf, kind in ((polys, "area"), (labels, "label")):
+        gdf = gdf.to_crs(4326)
+        for name, cls, geom in zip(gdf["name"], gdf["class"], gdf.geometry):
+            features.append({
+                "type": "Feature",
+                "properties": {"name": name, "class": cls, "kind": kind},
+                "geometry": _round_geom(mapping(geom)),
+            })
+    with open(OUT / "communities.geojson", "w", encoding="utf-8") as f:
+        json.dump({"type": "FeatureCollection", "features": features}, f, separators=(",", ":"),
+                  ensure_ascii=False)
+    print(f"communities.geojson: {len(comm)} communities, "
+          f"{(OUT / 'communities.geojson').stat().st_size / 1e6:.1f} MB")
+
+
+def _round_geom(geom: dict, nd: int = 5) -> dict:
+    def rnd(x):
+        if isinstance(x, (list, tuple)) and x and isinstance(x[0], (int, float)):
+            return [round(x[0], nd), round(x[1], nd)]
+        return [rnd(y) for y in x]
+    return {"type": geom["type"], "coordinates": rnd(geom["coordinates"])}
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
-    export_hexes()
+    communities = load_communities()
+    export_hexes(communities)
     export_routes()
     export_grocery()
+    export_communities(communities)

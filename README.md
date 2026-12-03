@@ -2,7 +2,7 @@
 
 Transit access to jobs across Calgary on an H3 resolution 9 hex grid, with a focus on Marda Loop.
 
-**Explorer:** https://wklumpen.github.io/calgary-access-measure/ (interactive map of every measure, with Marda Loop for comparison).
+**Explorer:** https://wklumpen.github.io/calgary-access-measure/ (interactive map of every measure; click a hex to compare it with its community and the city).
 
 ## Measures
 
@@ -45,7 +45,7 @@ Run from the repo root with the `calgary-access` environment active.
 | `scripts/05_apportion_population.py` | `data/processed/hex_population.parquet`: 2021 DA population apportioned to hexes by area. |
 | `scripts/06_grocery_stores.py` | `data/processed/grocery_stores.geojson` (217 stores) and `hex_grocery.parquet` (count per hex). OSM `shop=supermarket/grocery/greengrocer` plus Costco, excluding Bulk Barn; node/building duplicates merged. |
 | `scripts/07_access.py` | `data/processed/hex_access.parquet`: access measures per hex and window (see below). |
-| `scripts/08_export_web.py` | `docs/data/`: `hexes.csv` (all measures per hex), `routes.geojson` (one line per route: its most-used shape on Tue 2027-01-19), `grocery.geojson`. |
+| `scripts/08_export_web.py` | `docs/data/`: `hexes.csv` (all measures per hex, plus the community containing its centre), `routes.geojson` (one line per route: its most-used shape on Tue 2027-01-19), `grocery.geojson`, `communities.geojson` (City of Calgary community boundaries, from `na_ca_ab_cgy.community_boundaries_2025` on munin). |
 
 ## Explorer (`docs/`)
 
