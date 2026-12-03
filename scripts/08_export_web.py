@@ -7,6 +7,7 @@ Outputs (docs/data/):
     routes.geojson   one line per route: the shape used by the most trips on
                      the weekday analysis date (Tue 2027-01-19), simplified.
     grocery.geojson  grocery store points.
+    destinations.geojson  the four hospitals and the Calgary Tower.
     communities.geojson  City of Calgary community boundaries (simplified) plus
                      one label point per community.
 
@@ -45,7 +46,7 @@ def load_communities() -> gpd.GeoDataFrame:
 
 
 def export_hexes(comm: gpd.GeoDataFrame) -> None:
-    grid = pd.read_parquet(PROCESSED / "hex_grid.parquet", columns=["h3_id", "city_share", "lat", "lon"])
+    grid = pd.read_parquet(PROCESSED / "hex_grid.parquet", columns=["h3_id", "city_share", "lat", "lon", "area_m2"])
     centres = gpd.GeoDataFrame(grid[["h3_id"]], geometry=gpd.points_from_xy(grid.lon, grid.lat), crs=4326)
     hex_comm = gpd.sjoin(centres, comm[["name", "geometry"]], predicate="within", how="left")
     hex_comm = hex_comm.drop_duplicates("h3_id").set_index("h3_id")["name"]
@@ -63,12 +64,16 @@ def export_hexes(comm: gpd.GeoDataFrame) -> None:
         df = df.merge(other, on="h3_id", how="left", validate="1:1")
     assert len(df) == len(grid)
 
+    # People per km2 over the whole hex (edge hexes partly outside the city read low)
+    df.insert(df.columns.get_loc("population") + 1, "pop_density", df["population"] / (df["area_m2"] / 1e6))
+    df = df.drop(columns=["area_m2"])
+
     df["city_share"] = df["city_share"].round(2)
     for c in df.columns:
         if c in ("h3_id", "community", "city_share"):
             continue
-        if c.startswith("grocery_3rd"):
-            df[c] = df[c].round(0).astype("Int64")  # NaN = fewer than 3 reachable
+        if c.startswith(("grocery_3rd", "hospital_1st", "tower")):
+            df[c] = df[c].round(0).astype("Int64")  # NaN = not reachable within 90 min
         else:
             df[c] = df[c].round(0).astype("int64")
     df.to_csv(OUT / "hexes.csv", index=False)
@@ -127,6 +132,22 @@ def export_routes() -> None:
         json.dump({"type": "FeatureCollection", "features": features}, f, separators=(",", ":"))
     print(f"routes.geojson: {len(features)} routes ({(gdf["mode"] == "lrt").sum()} LRT), "
           f"{(OUT / 'routes.geojson').stat().st_size / 1e6:.1f} MB")
+
+
+def export_destinations() -> None:
+    """The four hospitals and the Calgary Tower, for markers on the map."""
+    hosp = gpd.read_file(PROCESSED / "hospitals.geojson")
+    features = [{
+        "type": "Feature", "properties": {"name": r.name, "kind": "hospital"},
+        "geometry": {"type": "Point", "coordinates": [round(r.geometry.x, 5), round(r.geometry.y, 5)]},
+    } for r in hosp.itertuples()]
+    features.append({
+        "type": "Feature", "properties": {"name": "Calgary Tower", "kind": "tower"},
+        "geometry": {"type": "Point", "coordinates": [-114.06306, 51.04427]},
+    })
+    with open(OUT / "destinations.geojson", "w", encoding="utf-8") as f:
+        json.dump({"type": "FeatureCollection", "features": features}, f, separators=(",", ":"))
+    print(f"destinations.geojson: {len(hosp)} hospitals + Calgary Tower")
 
 
 def export_grocery() -> None:
@@ -194,5 +215,6 @@ if __name__ == "__main__":
     export_hexes(communities)
     export_routes()
     export_grocery()
+    export_destinations()
     export_communities(communities)
     stamp_assets()

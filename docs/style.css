@@ -70,6 +70,11 @@ header + section { border-top: none; }
 .key-comm { border-color: var(--comm); }
 .key-sel { border-color: var(--sel); border-top-style: dashed; }
 
+/* Scatter */
+.scatter-wrap { position: relative; }
+#scatter { display: block; width: 100%; }
+[hidden] { display: none !important; }
+
 /* Compare table */
 .table-wrap { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }

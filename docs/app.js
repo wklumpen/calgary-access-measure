@@ -22,6 +22,12 @@
       desc: "Population weighted by exp(−ln2·t/30), half weight at 30 minutes." },
     { group: "Access", key: "grocery_3rd", label: "Time to 3rd-closest grocery", windowed: true, lowerIsBetter: true, unit: "min",
       desc: "Travel time in minutes to the third-closest grocery store (OSM supermarkets, grocers and Costco). Grey: fewer than three within 90 minutes." },
+    { group: "Access", key: "hospital_1st", label: "Time to nearest hospital", windowed: true, lowerIsBetter: true, unit: "min",
+      marker: "hospital",
+      desc: "Travel time in minutes to the nearest adult acute-care hospital: Foothills, Rockyview, Peter Lougheed or South Health Campus. Grey: none within 90 minutes." },
+    { group: "Access", key: "tower", label: "Time to Calgary Tower", windowed: true, lowerIsBetter: true, unit: "min",
+      marker: "tower",
+      desc: "Travel time in minutes from each hex to the Calgary Tower hex: an isochrone of downtown. Grey: more than 90 minutes." },
     { group: "Transit service", key: "trips", label: "Trips within 400 m", windowed: true,
       desc: "Unique transit trips departing any stop within 400 m of the hex centre during the 2-hour window." },
     { group: "Transit service", key: "stops_400m", label: "Stops within 400 m", windowed: false,
@@ -30,6 +36,8 @@
       desc: "Jobs located in the hex: 2021 Census place-of-work counts, apportioned from dissemination areas by area." },
     { group: "Land use", key: "population", label: "Population (2021)", windowed: false, sum: true,
       desc: "Residents of the hex: 2021 Census population, apportioned from dissemination areas by area." },
+    { group: "Land use", key: "pop_density", label: "Population density", windowed: false, mean: true, unit: "/km²",
+      desc: "Residents per km² of hex (2021 Census). Hexes on the city edge, partly outside any dissemination area, read low." },
     { group: "Land use", key: "grocery_stores", label: "Grocery stores", windowed: false, sum: true,
       desc: "Grocery stores in the hex (OpenStreetMap)." },
   ];
@@ -41,6 +49,16 @@
       desc: "Colour follows each hex's rank, so every part of the range gets equal colour contrast. Good for spotting differences in low-value areas; a step in colour is a step in rank, not in value." },
   ];
 
+  const VIEWS = [
+    { key: "value", label: "Value" },
+    { key: "density", label: "vs population density" },
+  ];
+
+  // Diverging blue <-> red with neutral grey midpoint (dataviz reference pair), for
+  // mismatch = access percentile - density percentile, in [-100, 100]
+  const DIVERGING = [[-100, "#8f1d1e"], [-60, "#ec4647"], [-20, "#f6b8b6"], [0, "#efefef"],
+                     [20, "#b6d5f8"], [60, "#338ced"], [100, "#0f4a96"]];
+
   // Full sequential blue ramp, light -> dark (dataviz reference palette, steps 100-700)
   const RAMP = ["#cce3fd", "#b6d5f8", "#9dc8f7", "#84b9f3", "#6aabf1", "#519ced", "#338ced",
                 "#257de0", "#2370cd", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e"];
@@ -48,7 +66,9 @@
   const COMM_COLOR = "#f47230";
   const SEL_COLOR = "#191919";
 
-  const state = { measure: "jobs_c45", window: "am_peak", scale: "linear", selected: null, hideEdge: false };
+  const state = { measure: "jobs_c45", window: "am_peak", scale: "linear", view: "value", selected: null, hideEdge: false };
+  let mismatch = new Map();  // h3 -> { pa, pd, mm } for the current measure (density view)
+  let scatterPoints = [];    // [x, y, h3] in canvas CSS pixels, for hover/click
   let hexes = [];
   let byH3 = new Map();
   let map;
@@ -60,9 +80,13 @@
   const column = (m = measureDef(), w = state.window) => (m.windowed ? `${m.key}_${w}` : m.key);
   const isNum = (v) => typeof v === "number" && !Number.isNaN(v);
 
+  const comparable = (m = measureDef()) => m.group !== "Land use";
+  const densityView = () => state.view === "density" && comparable();
+
   function fmt(v, m = measureDef()) {
     if (!isNum(v)) return "—";
     if (m.unit === "min") return `${Math.round(v)} min`;
+    if (m.unit === "/km²") return `${Math.round(v).toLocaleString()}/km²`;
     const a = Math.abs(v);
     if (a >= 1e6) return (v / 1e6).toFixed(2) + "M";
     if (a >= 1e4) return Math.round(v / 1e3) + "k";
@@ -117,9 +141,59 @@
     const rows = hexes.filter((h) => h.community === name && isNum(h[col]));
     if (!rows.length) return null;
     if (m.sum) return rows.reduce((s, h) => s + h[col], 0);
+    if (m.mean) return rows.reduce((s, h) => s + h[col], 0) / rows.length;
     const w = rows.reduce((s, h) => s + (h.population || 0), 0);
     if (w > 0) return rows.reduce((s, h) => s + h[col] * (h.population || 0), 0) / w;
     return rows.reduce((s, h) => s + h[col], 0) / rows.length;
+  }
+
+  // ---- Access vs density ---------------------------------------------------
+  // Percentile rank (0-100, ties averaged) of each [key, value] pair
+  function rankPct(pairs) {
+    const sorted = [...pairs].sort((a, b) => a[1] - b[1]);
+    const out = new Map(), n = sorted.length;
+    for (let i = 0; i < n;) {
+      let j = i;
+      while (j + 1 < n && sorted[j + 1][1] === sorted[i][1]) j++;
+      const pct = n > 1 ? (100 * (i + j) / 2) / (n - 1) : 50;
+      for (let k = i; k <= j; k++) out.set(sorted[k][0], pct);
+      i = j + 1;
+    }
+    return out;
+  }
+
+  // For populated hexes: access percentile (better = higher), density percentile,
+  // and mismatch = access pct - density pct
+  function computeMismatch() {
+    const m = measureDef(), col = column();
+    const rows = hexes.filter((h) => visible(h) && h.population > 0);
+    const acc = (h) => (isNum(h[col]) ? (m.lowerIsBetter ? -h[col] : h[col]) : -Infinity);
+    const pa = rankPct(rows.map((h) => [h.h3, acc(h)]));
+    const pd = rankPct(rows.map((h) => [h.h3, h.pop_density]));
+    mismatch = new Map(rows.map((h) => {
+      const a = pa.get(h.h3), d = pd.get(h.h3);
+      return [h.h3, { pa: a, pd: d, mm: a - d }];
+    }));
+  }
+
+  const divergingColor = (() => {
+    // Lab-free linear blend in sRGB is fine for small canvas dots
+    const hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+    const stops = DIVERGING.map(([v, c]) => [v, hex(c)]);
+    return (v) => {
+      let k = 0;
+      while (k < stops.length - 2 && v > stops[k + 1][0]) k++;
+      const [v0, c0] = stops[k], [v1, c1] = stops[k + 1];
+      const t = Math.min(1, Math.max(0, (v - v0) / (v1 - v0)));
+      return `rgb(${c0.map((x, i) => Math.round(x + (c1[i] - x) * t)).join(",")})`;
+    };
+  })();
+
+  function applyMismatchToMap() {
+    hexes.forEach((h, i) => map.setFeatureState({ source: "hexes", id: i }, { mm: mismatch.get(h.h3)?.mm ?? null }));
+    const mm = ["feature-state", "mm"];
+    map.setPaintProperty("hex-fill", "fill-color", ["case", ["==", ["typeof", mm], "number"],
+      ["interpolate-lab", ["linear"], mm, ...DIVERGING.flat()], "rgba(255,255,255,0)"]);
   }
 
   // ---- Colour scale --------------------------------------------------------
@@ -155,14 +229,111 @@
   // ---- Rendering -----------------------------------------------------------
   function render() {
     const s = buildScale();
+    const dv = densityView();
+    if (dv) computeMismatch();
     if (map && map.getLayer("hex-fill")) {
-      map.setPaintProperty("hex-fill", "fill-color", fillExpression(s));
+      if (dv) applyMismatchToMap();
+      else map.setPaintProperty("hex-fill", "fill-color", fillExpression(s));
       map.setFilter("hex-fill", state.hideEdge ? [">=", ["get", "city_share"], 0.5] : null);
+      updateMarkers();
     }
-    renderLegend(s);
-    renderHistogram(s);
+    if (dv) renderDivergingLegend(); else renderLegend(s);
+    $("#hist-section").hidden = dv;
+    $("#scatter-section").hidden = !dv;
+    if (dv) renderScatter(); else renderHistogram(s);
     renderCompare();
     renderControls();
+  }
+
+  function updateMarkers() {
+    const kind = measureDef().marker || "";
+    for (const l of ["dest-point", "dest-label"]) {
+      if (map.getLayer(l)) map.setFilter(l, ["==", ["get", "kind"], kind]);
+    }
+  }
+
+  function renderDivergingLegend() {
+    const m = measureDef(), box = $("#legend");
+    box.replaceChildren();
+    const bar = el("div", { class: "bar", role: "img", "aria-label": "Access minus density percentile colour scale" });
+    bar.style.background = `linear-gradient(to right, ${DIVERGING.map(([v, c]) => `${c} ${(v + 100) / 2}%`).join(", ")})`;
+    const ticks = el("div", { class: "ticks" });
+    for (const [v, txt] of [[-100, "−100"], [0, "0"], [100, "+100"]]) {
+      const t = el("span", {}, txt); t.style.left = `${(v + 100) / 2}%`; ticks.append(t);
+    }
+    const axis = el("div", { class: "axis-note" });
+    axis.append(el("span", {}, "dense, less access"), el("span", {}, "matched"), el("span", {}, "more access than density"));
+    const none = el("div", { class: "none" });
+    const sw = el("i"); sw.style.background = "transparent"; sw.style.border = "1px solid #cfcfcf";
+    none.append(sw, el("span", {}, "No residents (not shown)"));
+    box.append(bar, ticks, axis, none);
+    $("#scale-desc").textContent =
+      `Access percentile (${m.label.toLowerCase()}) minus population-density percentile, ranked across populated hexes. ` +
+      "Red: denser than its access would suggest. Blue: more access than its density. Grey: in step — which can mean high/high or low/low; the scatter separates those.";
+  }
+
+  function renderScatter() {
+    const m = measureDef(), canvas = $("#scatter");
+    const dpr = window.devicePixelRatio || 1;
+    const W = canvas.clientWidth || 340, H = W;  // square
+    canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.height = `${H}px`;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const pad = { l: 30, r: 8, t: 8, b: 30 };
+    const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+    const px = (d) => pad.l + (d / 100) * pw, py = (a) => pad.t + (1 - a / 100) * ph;
+
+    // Quadrant guides and diagonal
+    ctx.strokeStyle = "#e4e4e4"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px(50), py(0)); ctx.lineTo(px(50), py(100));
+    ctx.moveTo(px(0), py(50)); ctx.lineTo(px(100), py(50)); ctx.stroke();
+    ctx.setLineDash([3, 3]); ctx.strokeStyle = "#bdbdbd";
+    ctx.beginPath(); ctx.moveTo(px(0), py(0)); ctx.lineTo(px(100), py(100)); ctx.stroke(); ctx.setLineDash([]);
+
+    // Points
+    const pts = [];
+    for (const [h, r] of mismatch) {
+      const x = px(r.pd), y = py(r.pa);
+      ctx.fillStyle = divergingColor(r.mm);
+      ctx.beginPath(); ctx.arc(x, y, 1.8, 0, Math.PI * 2); ctx.fill();
+      pts.push([x, y, h]);
+    }
+    scatterPoints = pts;
+
+    // Selected hex: ring with a surface gap
+    const sel = state.selected && mismatch.get(state.selected);
+    if (sel) {
+      const x = px(sel.pd), y = py(sel.pa);
+      ctx.lineWidth = 2; ctx.strokeStyle = "#ffffff";
+      ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = SEL_COLOR; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, 7.5, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // Quadrant labels and axes (text in ink tokens, not series colours)
+    ctx.font = "11px -apple-system, Segoe UI, Roboto, sans-serif";
+    ctx.fillStyle = "#666666";
+    const haloText = (t, x, y, align) => {
+      ctx.textAlign = align; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.9)";
+      ctx.lineJoin = "round"; ctx.strokeText(t, x, y); ctx.fillStyle = "#191919"; ctx.fillText(t, x, y);
+      ctx.fillStyle = "#666666";
+    };
+    ctx.font = "600 11px -apple-system, Segoe UI, Roboto, sans-serif";
+    haloText("High access, low density", px(1), py(97), "left");
+    haloText("High access, high density", px(99), py(97), "right");
+    haloText("Low access, low density", px(1), py(2), "left");
+    haloText("Low access, high density", px(99), py(2), "right");
+    ctx.font = "11px -apple-system, Segoe UI, Roboto, sans-serif";
+    ctx.textAlign = "center"; ctx.fillText("Population density percentile →", px(50), H - 8);
+    ctx.save(); ctx.translate(11, py(50)); ctx.rotate(-Math.PI / 2);
+    ctx.fillText(`Access percentile →`, 0, 0); ctx.restore();
+    ctx.textAlign = "right";
+    ctx.fillText("0", pad.l - 4, py(0) + 4); ctx.fillText("100", pad.l - 4, py(100) + 8);
+    ctx.textAlign = "left"; ctx.fillText("0", px(0), H - 20);
+    ctx.textAlign = "right"; ctx.fillText("100", px(100), H - 20);
+    $("#scatter-note").textContent = `${mismatch.size.toLocaleString()} populated hexes · ${m.label}` +
+      (m.windowed ? ` · ${WINDOWS.find((w) => w.key === state.window).label}` : "") + ". Click a dot to select its hex.";
   }
 
   function renderLegend(s) {
@@ -273,7 +444,7 @@
       tr.append(el("th", { scope: "row" }, m.label));
       const cell = (v, pct = true) => {
         const td = el("td", {}, fmt(v, m));
-        if (pct && !m.sum && isNum(v)) {
+        if (pct && comparable(m) && isNum(v)) {
           const p = popPercentile(col, v, m.lowerIsBetter);
           if (p !== null) td.append(el("span", { class: "pct" }, `p${Math.round(p)}`));
         }
@@ -284,7 +455,9 @@
       tbody.append(tr);
     }
     const win = WINDOWS.find((w) => w.key === state.window);
+    const mm = densityView() && sel ? mismatch.get(sel.h3) : null;
     $("#selected-note").textContent = (sel ? `Hex ${sel.h3}${comm ? " in " + comm : ""}. ` : "No hex selected — click the map. ") +
+      (mm ? `Access p${Math.round(mm.pa)}, density p${Math.round(mm.pd)} (mismatch ${mm.mm > 0 ? "+" : ""}${Math.round(mm.mm)}). ` : "") +
       `Time-dependent rows show ${win.label} (${win.hint}).`;
   }
 
@@ -295,7 +468,14 @@
       b.setAttribute("aria-checked", b.dataset.key === state.window);
       b.disabled = !m.windowed;
     }
-    for (const b of document.querySelectorAll("#scales button")) b.setAttribute("aria-checked", b.dataset.key === state.scale);
+    for (const b of document.querySelectorAll("#scales button")) {
+      b.setAttribute("aria-checked", b.dataset.key === state.scale);
+      b.disabled = densityView();
+    }
+    for (const b of document.querySelectorAll("#views button")) {
+      b.setAttribute("aria-checked", b.dataset.key === (comparable(m) ? state.view : "value"));
+      b.disabled = !comparable(m);
+    }
     $("#window-section").classList.toggle("disabled", !m.windowed);
     $("#measure-desc").textContent = m.desc;
   }
@@ -319,6 +499,8 @@
     }
     radioGroup($("#windows"), WINDOWS, (k) => { state.window = k; render(); });
     radioGroup($("#scales"), SCALES, (k) => { state.scale = k; render(); });
+    if ($("#views")) radioGroup($("#views"), VIEWS, (k) => { state.view = k; render(); });
+    wireScatter();
     // Controls are looked up defensively so a stale cached index.html can't break the page
     const on = (id, fn) => $(id)?.addEventListener("change", fn);
     const vis = (id, layers) => on(id, (e) => {
@@ -328,6 +510,42 @@
     vis("#tog-routes", ["routes-bus", "routes-lrt"]);
     vis("#tog-grocery", ["grocery"]);
     on("#tog-edge", (e) => { state.hideEdge = e.target.checked; render(); });
+  }
+
+  function nearestScatterPoint(ev, maxPx = 10) {
+    const r = ev.target.getBoundingClientRect();
+    const x = ev.clientX - r.left, y = ev.clientY - r.top;
+    let best = null, bd = maxPx * maxPx;
+    for (const p of scatterPoints) {
+      const d = (p[0] - x) ** 2 + (p[1] - y) ** 2;
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best;
+  }
+
+  function wireScatter() {
+    const canvas = $("#scatter"), tip = $("#scatter-tip");
+    if (!canvas) return;
+    canvas.addEventListener("pointermove", (ev) => {
+      const p = nearestScatterPoint(ev);
+      if (!p) { tip.hidden = true; canvas.style.cursor = ""; return; }
+      const h = byH3.get(p[2]), r = mismatch.get(p[2]), m = measureDef();
+      tip.replaceChildren(
+        el("div", { class: "v" }, `${fmt(h[column()], m)} · ${fmt(h.pop_density, measureDef("pop_density"))}`),
+        el("div", { class: "l" }, `${h.community || "No community"} · access p${Math.round(r.pa)}, density p${Math.round(r.pd)}`));
+      tip.hidden = false;
+      tip.style.left = `${Math.min(p[0] + 10, canvas.clientWidth - tip.offsetWidth)}px`;
+      tip.style.top = `${p[1] + 10}px`;
+      canvas.style.cursor = "pointer";
+    });
+    canvas.addEventListener("pointerleave", () => { tip.hidden = true; });
+    canvas.addEventListener("click", (ev) => {
+      const p = nearestScatterPoint(ev);
+      if (!p) return;
+      if (state.selected !== p[2]) selectHex(p[2]);
+      const [lat, lng] = h3.cellToLatLng(p[2]);
+      map.easeTo({ center: [lng, lat], zoom: Math.max(map.getZoom(), 12.5) });
+    });
   }
 
   // ---- Data ----------------------------------------------------------------
@@ -395,8 +613,8 @@
       map.addLayer({ id: "hex-hover", type: "line", source: "hexes",
         paint: { "line-color": SEL_COLOR, "line-width": ["case", ["boolean", ["feature-state", "hover"], false], 1.5, 0] } });
 
-      const [routes, grocery, communities] = await Promise.all(
-        ["routes", "grocery", "communities"].map((f) => fetch(`data/${f}.geojson`).then((r) => r.json())));
+      const [routes, grocery, communities, destinations] = await Promise.all(
+        ["routes", "grocery", "communities", "destinations"].map((f) => fetch(`data/${f}.geojson`).then((r) => r.json())));
 
       map.addSource("communities", { type: "geojson", data: communities });
       map.addLayer({ id: "comm-line", type: "line", source: "communities",
@@ -430,6 +648,15 @@
         layout: { "text-field": ["get", "name"], "text-font": font, "text-size": 11.5,
           "text-max-width": 8, "text-padding": 4 },
         paint: { "text-color": "#191919", "text-halo-color": "rgba(255,255,255,0.9)", "text-halo-width": 1.5 } });
+
+      // Destination markers (hospitals / Calgary Tower), shown with their measure
+      map.addSource("destinations", { type: "geojson", data: destinations });
+      map.addLayer({ id: "dest-point", type: "circle", source: "destinations", filter: ["==", ["get", "kind"], ""],
+        paint: { "circle-radius": 7, "circle-color": SEL_COLOR, "circle-stroke-color": "#ffffff", "circle-stroke-width": 2.5 } });
+      map.addLayer({ id: "dest-label", type: "symbol", source: "destinations", filter: ["==", ["get", "kind"], ""],
+        layout: { "text-field": ["get", "name"], "text-font": font, "text-size": 12.5, "text-offset": [0, 1.3],
+          "text-anchor": "top", "text-allow-overlap": true },
+        paint: { "text-color": "#191919", "text-halo-color": "#ffffff", "text-halo-width": 2 } });
 
       wireInteractions();
       render();

@@ -6,7 +6,7 @@
   <title>Calgary Access Explorer</title>
   <meta name="description" content="Transit access to jobs, people and grocery stores across Calgary on an H3 hex grid.">
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
-  <link rel="stylesheet" href="style.css?v=a36ad43e">
+  <link rel="stylesheet" href="style.css?v=eb8985cb">
   <!-- ?v= stamps are set by scripts/08_export_web.py so cached pages load matching assets -->
 </head>
 <body>
@@ -29,13 +29,27 @@
       </section>
 
       <section>
+        <h2>View</h2>
+        <div id="views" class="segmented" role="radiogroup" aria-label="View"></div>
+      </section>
+
+      <section>
         <h2>Colour scale</h2>
         <div id="scales" class="segmented" role="radiogroup" aria-label="Colour scale"></div>
         <div id="legend" class="legend"></div>
         <p id="scale-desc" class="desc"></p>
       </section>
 
-      <section>
+      <section id="scatter-section" hidden>
+        <h2>Access vs population density</h2>
+        <div class="scatter-wrap">
+          <canvas id="scatter" aria-label="Scatter plot of access percentile against population density percentile"></canvas>
+          <div id="scatter-tip" class="tooltip" hidden></div>
+        </div>
+        <p id="scatter-note" class="desc"></p>
+      </section>
+
+      <section id="hist-section">
         <h2>Distribution across hexes</h2>
         <div id="histogram" class="histogram"></div>
         <div class="markers-key">
@@ -79,6 +93,6 @@
 
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script src="https://unpkg.com/h3-js@4.1.0/dist/h3-js.umd.js"></script>
-  <script src="app.js?v=91f0dcb2"></script>
+  <script src="app.js?v=c50944c6"></script>
 </body>
 </html>
