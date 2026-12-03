@@ -1,0 +1,24 @@
+# Data (raw downloads, licensed StatCan tables, outputs)
+data/
+StatCan Employment Counts DA Level/
+
+# Cloned libraries (installed editable, tracked in their own repos)
+external/
+
+# r5py / Java caches
+*.mapdb
+*.mapdb.p
+.r5py_cache/
+
+# Python
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
